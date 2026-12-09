@@ -43,6 +43,7 @@ interface Attempt {
 interface Pause { id: string; attId: string; pausedAt: number; resumedAt: number | null; permId: string | null; permStart: number | null; permEnd: number | null }
 interface Seg { id: string; attId: string; mode: string; startedAt: number; endedAt: number | null; startMethod: string; heading: string | null }
 interface Perm { id: string; attId: string; createdAt: number; startTime: number; endTime: number; status: string; reviewedAt: number | null; reviewedBy: string | null }
+interface ManReq { id: string; createdAt: number; date: string; checkInAt: number; checkOutAt: number; reason: string; status: string; reviewedAt: number | null; reviewedBy: string | null; note: string | null }
 interface Ot { id: string; attId: string; createdAt: number; estEnd: number; reason: string; status: string; reviewedAt: number | null; reviewedBy: string | null; submittedAt: number | null }
 
 export interface DayData {
@@ -145,7 +146,7 @@ export async function getDay(userId: string, code: string, day: string): Promise
     }
   })();
 
-  const [events, pauses, segs, perms, ots, pingTs, shiftRes] = await Promise.all([
+  const [events, pauses, segs, perms, ots, manReqs, pingTs, shiftRes] = await Promise.all([
     safe<AttEvent[]>(notices, EVENTS_NOTICE, [], () =>
       query<AttEvent>(
         `SELECT ${EVENT_COLS} FROM "AttendanceEvent" e
@@ -188,6 +189,16 @@ export async function getDay(userId: string, code: string, day: string): Promise
          FROM "OvertimeRequest" o JOIN "Attendance" a ON a."id" = o."attendanceId"
          WHERE a."userId" = $1 AND (${msRangeSql('o."createdAt"', "$2", "$3")} OR ${msRangeSql('o."reviewedAt"', "$2", "$3")})
          ORDER BY o."createdAt" LIMIT 100`,
+        [userId, w[0], w[1]],
+      )),
+    safe<ManReq[]>(notices, "Manual-entry request data unavailable - re-run scripts/create-readonly-role.sql.", [], () =>
+      query<ManReq>(
+        `SELECT m."id", ${msSql('m."createdAt"')} AS "createdAt", m."date" AS date, ${msSql('m."checkInAt"')} AS "checkInAt",
+                ${msSql('m."checkOutAt"')} AS "checkOutAt", m."reason" AS reason, m."status"::text AS status,
+                ${msSql('m."reviewedAt"')} AS "reviewedAt", m."reviewedByName" AS "reviewedBy", m."reviewNote" AS note
+         FROM "ManualEntryRequest" m
+         WHERE m."userId" = $1 AND (${msRangeSql('m."createdAt"', "$2", "$3")} OR ${msRangeSql('m."reviewedAt"', "$2", "$3")})
+         ORDER BY m."createdAt" LIMIT 100`,
         [userId, w[0], w[1]],
       )),
     query<{ ts: number }>(
@@ -251,6 +262,7 @@ export async function getDay(userId: string, code: string, day: string): Promise
       AUTO_CHECKOUT: { icon: "AUTO", tone: "red", title: "System checked the employee out automatically" },
       AUTO_CHECKOUT_WARNING: { icon: "WARN", tone: "amber", title: "System warned the employee they are still checked in" },
       MANUAL_ENTRY: { icon: "ADM", tone: "slate", title: "Admin entered this day manually" },
+      TRACKING_STOPPED: { icon: "LOC", tone: "red", title: "Location sharing stopped on the phone" },
       PUSH_SENT: { icon: "PUSH", tone: del === false ? "red" : "blue", title: `Notification sent${del === false ? " - NOT delivered" : del ? " - delivered" : ""}` },
     };
     const m = meta[e.kind] ?? { icon: "EVT", tone: "slate" as Tone, title: e.kind };
@@ -277,6 +289,11 @@ export async function getDay(userId: string, code: string, day: string): Promise
   for (const o of ots) {
     push({ key: `ot-${o.id}`, ts: o.submittedAt ?? o.createdAt, kind: "OVERTIME", icon: "OT", tone: "orange", title: `Overtime requested until ${fmtTime(o.estEnd)}`, line: `Reason: ${o.reason} · status ${o.status.toLowerCase()}`, detail: o });
     if (o.reviewedAt) push({ key: `otr-${o.id}`, ts: o.reviewedAt, kind: "OVERTIME", icon: "OT", tone: o.status === "REJECTED" ? "red" : "green", title: `Overtime ${o.status.toLowerCase()}${o.reviewedBy ? ` by ${o.reviewedBy}` : ""}`, line: `Until ${fmtTime(o.estEnd)}`, detail: o });
+  }
+
+  for (const m of manReqs) {
+    push({ key: `mr-${m.id}`, ts: m.createdAt, kind: "MANUAL_REQUEST", icon: "REQ", tone: "orange", title: `Manual entry requested for ${m.date}`, line: `${fmtTime(m.checkInAt)}-${fmtTime(m.checkOutAt)} · reason: ${m.reason} · status ${m.status.toLowerCase()}`, detail: m });
+    if (m.reviewedAt) push({ key: `mrr-${m.id}`, ts: m.reviewedAt, kind: "MANUAL_REQUEST", icon: "REQ", tone: m.status === "REJECTED" ? "red" : "green", title: `Manual entry ${m.status.toLowerCase()}${m.reviewedBy ? ` by ${m.reviewedBy}` : ""}`, line: `For ${m.date}${m.note ? ` · note: ${m.note}` : ""}`, detail: m });
   }
 
   // Location pings: summary, per hour, gaps (only while inside a session).
