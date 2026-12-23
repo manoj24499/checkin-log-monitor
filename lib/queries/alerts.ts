@@ -1,7 +1,7 @@
 import { attemptsEnabled, clientActionEnabled, query } from "../db";
 import { qs } from "../params";
 import { getAutoCheckouts } from "./autoCheckouts";
-import { fmtDateTime, istDay, istRangeSql, msSql, todayIST } from "../time";
+import { fmtDateTime, istDay, istRangeSql, msSql, currentWorkDay } from "../time";
 
 export interface AlertRow {
   label: string;
@@ -106,7 +106,7 @@ export async function getAlerts(from: string, to: string, how: How = ""): Promis
     });
 
   // Checked in on a day that has since ended, with no later check-out.
-  const today = todayIST();
+  const today = currentWorkDay();
   const open = await query<{ code: string; name: string; ts: number }>(
     `SELECT u."employeeCode" AS code, u."name" AS name, ${msSql('a."timestamp"')} AS ts
      FROM "Attendance" a JOIN "User" u ON u."id" = a."userId"

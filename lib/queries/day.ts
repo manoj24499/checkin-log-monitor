@@ -3,7 +3,7 @@ import { likelyCause } from "../cause";
 import {
   APP_INFO_NOTICE, EVENTS_NOTICE, appInfo, deliveredOf, howText, msOf, triggerText, whenOf, type AttEvent, type ShiftInfo,
 } from "../events";
-import { fmtDateTime, fmtTime, fmtTimeSec, istDay, istMs, msRangeSql, msSql, weekdayOf } from "../time";
+import { fmtDateTime, fmtTime, fmtTimeSec, istDay, istMs, msRangeSql, msSql, weekdayOf, WORK_DAY_ROLLOVER_MS } from "../time";
 import { EVENT_COLS } from "./autoCheckouts";
 import { getShiftAssignments } from "./shifts";
 
@@ -44,6 +44,7 @@ interface Pause { id: string; attId: string; pausedAt: number; resumedAt: number
 interface Seg { id: string; attId: string; mode: string; startedAt: number; endedAt: number | null; startMethod: string; heading: string | null }
 interface Perm { id: string; attId: string; createdAt: number; startTime: number; endTime: number; status: string; reviewedAt: number | null; reviewedBy: string | null }
 interface ManReq { id: string; createdAt: number; date: string; checkInAt: number; checkOutAt: number; reason: string; status: string; reviewedAt: number | null; reviewedBy: string | null; note: string | null }
+interface Meet { id: string; title: string; startAt: number; endAt: number; createdAt: number; status: string; reviewedAt: number | null; reviewedBy: string | null }
 interface Ot { id: string; attId: string; createdAt: number; estEnd: number; reason: string; status: string; reviewedAt: number | null; reviewedBy: string | null; submittedAt: number | null }
 
 export interface DayData {
@@ -146,7 +147,7 @@ export async function getDay(userId: string, code: string, day: string): Promise
     }
   })();
 
-  const [events, pauses, segs, perms, ots, manReqs, pingTs, shiftRes] = await Promise.all([
+  const [events, pauses, segs, perms, ots, manReqs, meets, pingTs, shiftRes] = await Promise.all([
     safe<AttEvent[]>(notices, EVENTS_NOTICE, [], () =>
       query<AttEvent>(
         `SELECT ${EVENT_COLS} FROM "AttendanceEvent" e
@@ -200,6 +201,17 @@ export async function getDay(userId: string, code: string, day: string): Promise
          WHERE m."userId" = $1 AND (${msRangeSql('m."createdAt"', "$2", "$3")} OR ${msRangeSql('m."reviewedAt"', "$2", "$3")})
          ORDER BY m."createdAt" LIMIT 100`,
         [userId, w[0], w[1]],
+      )),
+    // A meeting starting before 6 AM counts on the day before, so this day's meetings run from 6 AM to 6 AM.
+    safe<Meet[]>(notices, "Meeting data unavailable - re-run scripts/create-readonly-role.sql.", [], () =>
+      query<Meet>(
+        `SELECT m."id", m."title" AS title, ${msSql('m."startAt"')} AS "startAt", ${msSql('m."endAt"')} AS "endAt",
+                ${msSql('m."createdAt"')} AS "createdAt", m."status"::text AS status, ${msSql('m."reviewedAt"')} AS "reviewedAt",
+                m."reviewedByName" AS "reviewedBy"
+         FROM "Meeting" m
+         WHERE m."userId" = $1 AND (${msRangeSql('m."startAt"', "$4", "$5")} OR ${msRangeSql('m."createdAt"', "$2", "$3")} OR ${msRangeSql('m."reviewedAt"', "$2", "$3")})
+         ORDER BY m."startAt" LIMIT 100`,
+        [userId, w[0], w[1], S + WORK_DAY_ROLLOVER_MS, E + WORK_DAY_ROLLOVER_MS],
       )),
     query<{ ts: number }>(
       `SELECT ${msSql('lp."timestamp"')} AS ts FROM "LocationPing" lp
@@ -261,7 +273,10 @@ export async function getDay(userId: string, code: string, day: string): Promise
     const meta: Record<string, { icon: string; tone: Tone; title: string }> = {
       AUTO_CHECKOUT: { icon: "AUTO", tone: "red", title: "System checked the employee out automatically" },
       AUTO_CHECKOUT_WARNING: { icon: "WARN", tone: "amber", title: "System warned the employee they are still checked in" },
-      MANUAL_ENTRY: { icon: "ADM", tone: "slate", title: "Admin entered this day manually" },
+      MANUAL_ENTRY: { icon: "ADM", tone: "slate", title: e.detail?.permissionId ? "Admin entered a permission manually" : "Admin entered this day manually" },
+      WORK_RESUMED: { icon: "GO", tone: "green", title: "Employee resumed work after checking out" },
+      PERMISSION_ENDED_BY_EMPLOYEE: { icon: "PERM", tone: "green", title: "Employee ended the permission early or late (\"I'm back\")" },
+      PERMISSION_PAUSE_ADDED: { icon: "PERM", tone: "amber", title: "Permission time paused afterwards (no live location then)" },
       TRACKING_STOPPED: { icon: "LOC", tone: "red", title: "Location sharing stopped on the phone" },
       PUSH_SENT: { icon: "PUSH", tone: del === false ? "red" : "blue", title: `Notification sent${del === false ? " - NOT delivered" : del ? " - delivered" : ""}` },
     };
@@ -282,9 +297,20 @@ export async function getDay(userId: string, code: string, day: string): Promise
       detail: s,
     });
   }
+  // Every permission pauses work whatever the decision; the decision is only the admin's record.
   for (const p of perms) {
-    push({ key: `pm-${p.id}`, ts: p.createdAt, kind: "PERMISSION", icon: "PERM", tone: "orange", title: `Timed permission requested ${fmtTime(p.startTime)}-${fmtTime(p.endTime)}`, line: `Status ${p.status.toLowerCase()}`, detail: p });
-    if (p.reviewedAt) push({ key: `pmr-${p.id}`, ts: p.reviewedAt, kind: "PERMISSION", icon: "PERM", tone: p.status === "REJECTED" ? "red" : "green", title: `Permission ${p.status.toLowerCase()}${p.reviewedBy ? ` by ${p.reviewedBy}` : ""}`, line: `For ${fmtTime(p.startTime)}-${fmtTime(p.endTime)}`, detail: p });
+    const manual = !!p.reviewedBy?.endsWith("(manual entry)");
+    const window = `${fmtTime(p.startTime)}-${fmtTime(p.endTime)}`;
+    push({ key: `pm-${p.id}`, ts: p.createdAt, kind: "PERMISSION", icon: "PERM", tone: "orange", title: `Timed permission ${manual ? "entered by an admin" : "requested"} ${window}`, line: `Status ${p.status.toLowerCase()} · work time pauses during it whatever the decision`, detail: p });
+    if (p.reviewedAt && !manual) push({ key: `pmr-${p.id}`, ts: p.reviewedAt, kind: "PERMISSION", icon: "PERM", tone: p.status === "REJECTED" ? "red" : "green", title: `Permission ${p.status.toLowerCase()}${p.reviewedBy ? ` by ${p.reviewedBy}` : ""}`, line: `For ${window}`, detail: p });
+  }
+  const inWindow = (t: number) => t >= S && t < end;
+  for (const m of meets) {
+    const window = `${fmtTime(m.startAt)}-${fmtTime(m.endAt)}`;
+    const counted = m.status === "APPROVED" ? "counts as worked hours" : m.status === "REJECTED" ? "not counted" : "not counted until approved";
+    if (m.startAt >= S + WORK_DAY_ROLLOVER_MS && m.startAt < E + WORK_DAY_ROLLOVER_MS) push({ key: `mt-${m.id}`, ts: m.startAt, kind: "MEETING", icon: "MEET", tone: "orange", title: `Meeting outside shift ${window}: ${m.title}`, line: `Status ${m.status.toLowerCase()} · ${counted} (time already checked in is not counted twice)`, detail: m });
+    if (inWindow(m.createdAt)) push({ key: `mtc-${m.id}`, ts: m.createdAt, kind: "MEETING", icon: "MEET", tone: "slate", title: `Meeting added: ${m.title}`, line: `For ${fmtDateTime(m.startAt)} to ${fmtTime(m.endAt)}`, detail: m });
+    if (m.reviewedAt && inWindow(m.reviewedAt)) push({ key: `mtr-${m.id}`, ts: m.reviewedAt, kind: "MEETING", icon: "MEET", tone: m.status === "REJECTED" ? "red" : "green", title: `Meeting ${m.status.toLowerCase()}${m.reviewedBy ? ` by ${m.reviewedBy}` : ""}`, line: `${m.title}, ${window}`, detail: m });
   }
   for (const o of ots) {
     push({ key: `ot-${o.id}`, ts: o.submittedAt ?? o.createdAt, kind: "OVERTIME", icon: "OT", tone: "orange", title: `Overtime requested until ${fmtTime(o.estEnd)}`, line: `Reason: ${o.reason} · status ${o.status.toLowerCase()}`, detail: o });
@@ -338,7 +364,8 @@ export async function getDay(userId: string, code: string, day: string): Promise
     let warning: string | null = null;
 
     if (r.method === "MANUAL") {
-      const ev = events.find((e) => e.kind === "MANUAL_ENTRY" && (e.attendanceId === r.id || Math.abs(e.ts - r.ts) < 6 * 3600000));
+      // A hand-entered permission is logged as MANUAL_ENTRY too; it doesn't explain the check-in or check-out.
+      const ev = events.find((e) => e.kind === "MANUAL_ENTRY" && !e.detail?.permissionId && (e.attendanceId === r.id || Math.abs(e.ts - r.ts) < 6 * 3600000));
       const by = (ev?.detail?.approvedBy as string | undefined) ?? r.manualBy ?? "an admin";
       const why = (ev?.detail?.reason as string | undefined) ?? r.manualReason;
       text = `${word} at ${at} - entered by admin ${by}${why ? `: ${why}` : ""}.`;

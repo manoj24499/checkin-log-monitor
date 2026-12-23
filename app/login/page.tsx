@@ -5,7 +5,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
   return (
     <div className="flex min-h-screen items-center justify-center p-4">
       <form action="/api/login" method="post" className="card w-full max-w-sm p-6">
-        <div className="mb-1 text-xl font-bold text-accent">Inzivo Monitor</div>
+        <div className="mb-1 text-xl font-bold text-accent">Trawos Monitor</div>
         <p className="mb-4 text-sm text-slate-500">Read-only check-in monitoring</p>
         {e === "limit" ? (
           <p className="mb-3 rounded bg-red-50 p-2 text-sm text-red-700">Too many failed attempts. Try again in 10 minutes.</p>

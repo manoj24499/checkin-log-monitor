@@ -36,6 +36,9 @@ GRANT SELECT ("id", "attendanceId", "estimatedEndAt", "reason", "createdAt", "st
 -- Employee manual-entry requests (date, times, reason, decision). Nothing sensitive in it.
 GRANT SELECT ON "ManualEntryRequest" TO monitor_ro;
 
+-- Meetings outside shift hours (title, times, decision), shown on the day timeline.
+GRANT SELECT ON "Meeting" TO monitor_ro;
+
 -- "User": column-level only. "pinHash" and every other secret stay unreadable.
 GRANT SELECT ("id", "employeeCode", "name", "role", "organizationId",
               "workMode", "faceVerificationEnabled", "active")

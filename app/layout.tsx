@@ -2,7 +2,7 @@ import type { Metadata, Viewport } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Inzivo Monitor",
+  title: "Trawos Monitor",
   description: "Read-only check-in monitoring",
   robots: { index: false, follow: false, nocache: true },
 };

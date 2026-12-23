@@ -27,6 +27,14 @@ export function fmtDate(ms: number): string {
   return new Intl.DateTimeFormat("en-IN", { timeZone: TZ, weekday: "short", day: "2-digit", month: "short", year: "numeric" }).format(new Date(ms));
 }
 
+/** Work up to 6 AM IST belongs to the previous day (same rule as the check-in app). */
+export const WORK_DAY_ROLLOVER_MS = 6 * 3600000;
+
+/** The work day (IST YYYY-MM-DD) still running now: yesterday until 6 AM. */
+export function currentWorkDay(): string {
+  return istDay(Date.now() - WORK_DAY_ROLLOVER_MS);
+}
+
 /** IST YYYY-MM-DD of an epoch-ms instant. */
 export function istDay(ms: number): string {
   return new Intl.DateTimeFormat("en-CA", { timeZone: TZ }).format(new Date(ms));
